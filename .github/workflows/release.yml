@@ -195,19 +195,19 @@ jobs:
           $releaseRootDefault = "src-tauri/target/release"
           $releaseRoot = if (Test-Path $releaseRootTarget) { $releaseRootTarget } else { $releaseRootDefault }
           $outDir = "dist-release"
-          $portableDir = "$outDir/ytdownloader_windows_${{ matrix.arch_name }}_portable"
+          $portableDir = "$outDir/ytdui_windows_${{ matrix.arch_name }}_portable"
           New-Item -ItemType Directory -Path $outDir -Force | Out-Null
           if (Test-Path $portableDir) {
             Remove-Item -Path $portableDir -Recurse -Force
           }
           New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
 
-          $exe = Join-Path $releaseRoot "ytdownloader.exe"
+          $exe = Join-Path $releaseRoot "ytdui.exe"
           if (-not (Test-Path $exe)) {
             Write-Error "Missing Windows executable: $exe"
             exit 1
           }
-          Copy-Item $exe "$portableDir/ytdownloader.exe" -Force
+          Copy-Item $exe "$portableDir/ytdui.exe" -Force
 
           $resourceSrc = "src-tauri/bin/windows-x86_64"
           if (-not (Test-Path $resourceSrc)) {
@@ -218,7 +218,7 @@ jobs:
           New-Item -ItemType Directory -Path $resourceDst -Force | Out-Null
           Copy-Item "$resourceSrc/*" $resourceDst -Recurse -Force
 
-          $zipName = "ytdownloader_${version}_windows_${{ matrix.arch_name }}_portable.zip"
+          $zipName = "ytdui_${version}_windows_${{ matrix.arch_name }}_portable.zip"
           Compress-Archive -Path "$portableDir/*" -DestinationPath "$outDir/$zipName" -Force
           "asset_path=$outDir/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
@@ -242,10 +242,10 @@ jobs:
           deb="$(find "$bundle_root/deb" -maxdepth 1 -name '*.deb' | head -n 1 || true)"
           [[ -n "$deb" ]] || { echo "No DEB artifact found under $bundle_root/deb"; exit 1; }
 
-          deb_name="ytdownloader_${version}_linux_${{ matrix.arch_name }}.deb"
+          deb_name="ytdui_${version}_linux_${{ matrix.arch_name }}.deb"
           cp "$deb" "$out_dir/$deb_name"
 
-          tar_name="ytdownloader_${version}_linux_${{ matrix.arch_name }}.tar.gz"
+          tar_name="ytdui_${version}_linux_${{ matrix.arch_name }}.tar.gz"
           (
             cd "$out_dir"
             tar -czf "$tar_name" "$deb_name"
@@ -272,7 +272,7 @@ jobs:
           dmg="$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
           [[ -n "$dmg" ]] || { echo "No DMG found under $bundle_root/dmg"; exit 1; }
 
-          dmg_name="ytdownloader_${version}_macos_${{ matrix.arch_name }}.dmg"
+          dmg_name="ytdui_${version}_macos_${{ matrix.arch_name }}.dmg"
           cp "$dmg" "$out_dir/$dmg_name"
           echo "asset_path=$out_dir/$dmg_name" >> "$GITHUB_OUTPUT"
 
@@ -282,7 +282,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ github.ref_name }}
-          name: ytdownloader ${{ github.ref_name }}
+          name: ytdui ${{ github.ref_name }}
           body: Automated release for ${{ github.ref_name }}
           files: ${{ steps.pack_windows.outputs.asset_path || steps.pack_linux.outputs.asset_path || steps.pack_macos.outputs.asset_path }}
           fail_on_unmatched_files: true
