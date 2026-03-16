@@ -1,0 +1,288 @@
+name: Release (Tauri)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build-and-release:
+    permissions:
+      contents: write
+    env:
+      YTDLP_VERSION: "2026.03.03"
+      YTDLP_BASE_URL: https://github.com/yt-dlp/yt-dlp/releases/download/2026.03.03
+      YTDLP_SHA256_WINDOWS_X64: "554e868ca1df425d4fe90c224980f0862fe20e28dced6256461f16752d7a1218"
+      YTDLP_SHA256_LINUX_X64: "cc706b94cde1cf92cc155e3632aa290ab5f3809ada8c56c23311335508decdf9"
+      YTDLP_SHA256_MACOS_ARM64: "a87578eb6964540576f9670654712455230daeb83edb3d23f50335879cbfa2e1"
+      FFMPEG_BTBN_TAG: "autobuild-2026-03-12-13-05"
+      FFMPEG_BTBN_BASE_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-03-12-13-05
+      FFMPEG_WINDOWS_ASSET: "ffmpeg-n8.0.1-76-gfa4ee7ab3c-win64-lgpl-8.0.zip"
+      FFMPEG_LINUX_ASSET: "ffmpeg-n8.0.1-76-gfa4ee7ab3c-linux64-lgpl-8.0.tar.xz"
+      FFMPEG_SHA256_WINDOWS_X64: "715d945f8b1a39fdfe09a91fc425284e0e9fdd8ff96f036b51f4d1a8a9317191"
+      FFMPEG_SHA256_LINUX_X64: "542a24b22e375b04c20968167ae79351f8ca0f8faeee4a89641805acc7aef06f"
+      FFMPEG_MACOS_ARM64_URL: "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.0/ffmpeg-darwin-arm64"
+      FFMPEG_SHA256_MACOS_ARM64: "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584"
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            os_name: windows
+            arch_name: x64
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+            os_name: linux
+            arch_name: x64
+          - os: macos-14
+            target: aarch64-apple-darwin
+            os_name: macos
+            arch_name: arm64
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            ffmpeg \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            patchelf
+
+      - name: Install frontend dependencies
+        run: |
+          node -e "const fs=require('fs'); if(!fs.existsSync('pnpm-lock.yaml')){console.error('pnpm-lock.yaml is missing'); process.exit(1)}"
+          pnpm install --frozen-lockfile
+
+      - name: Bundle runtime binaries (Windows x64)
+        if: matrix.os_name == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $binDir = "src-tauri/bin/windows-x86_64"
+          New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+
+          Invoke-WebRequest -Uri "${{ env.YTDLP_BASE_URL }}/yt-dlp.exe" -OutFile "$binDir/yt-dlp.exe"
+          $ytHash = (Get-FileHash "$binDir/yt-dlp.exe" -Algorithm SHA256).Hash.ToLower()
+          if ($ytHash -ne "${{ env.YTDLP_SHA256_WINDOWS_X64 }}") {
+            throw "yt-dlp.exe sha256 mismatch: $ytHash"
+          }
+
+          $ffZip = "$env:RUNNER_TEMP/ffmpeg-win64-lgpl.zip"
+          $ffExtract = "$env:RUNNER_TEMP/ffmpeg-win64-lgpl"
+          Invoke-WebRequest -Uri "${{ env.FFMPEG_BTBN_BASE_URL }}/${{ env.FFMPEG_WINDOWS_ASSET }}" -OutFile $ffZip
+          $ffZipHash = (Get-FileHash $ffZip -Algorithm SHA256).Hash.ToLower()
+          if ($ffZipHash -ne "${{ env.FFMPEG_SHA256_WINDOWS_X64 }}") {
+            throw "ffmpeg windows archive sha256 mismatch: $ffZipHash"
+          }
+          if (Test-Path $ffExtract) { Remove-Item -Path $ffExtract -Recurse -Force }
+          Expand-Archive -Path $ffZip -DestinationPath $ffExtract -Force
+          $ffmpeg = Get-ChildItem -Path $ffExtract -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1
+          if (-not $ffmpeg) { throw "ffmpeg.exe not found after extraction" }
+          Copy-Item $ffmpeg.FullName "$binDir/ffmpeg.exe" -Force
+
+          Get-ChildItem $binDir
+
+      - name: Bundle runtime binaries (Linux x64)
+        if: matrix.os_name == 'linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="src-tauri/bin/linux-x86_64"
+          mkdir -p "$bin_dir"
+
+          curl -fL --retry 5 --retry-delay 2 --retry-all-errors "${YTDLP_BASE_URL}/yt-dlp_linux" -o "$bin_dir/yt-dlp"
+          yt_hash="$(shasum -a 256 "$bin_dir/yt-dlp" | awk '{print $1}')"
+          [[ "$yt_hash" == "$YTDLP_SHA256_LINUX_X64" ]] || { echo "yt-dlp sha256 mismatch: $yt_hash"; exit 1; }
+
+          ff_archive="$RUNNER_TEMP/ffmpeg-linux64-lgpl.tar.xz"
+          ff_extract="$RUNNER_TEMP/ffmpeg-linux64-lgpl"
+          if curl -fL --retry 5 --retry-delay 2 --retry-all-errors "${FFMPEG_BTBN_BASE_URL}/${FFMPEG_LINUX_ASSET}" -o "$ff_archive"; then
+            ff_archive_hash="$(shasum -a 256 "$ff_archive" | awk '{print $1}')"
+            if [[ "$ff_archive_hash" == "$FFMPEG_SHA256_LINUX_X64" ]]; then
+              rm -rf "$ff_extract"
+              mkdir -p "$ff_extract"
+              tar -xJf "$ff_archive" -C "$ff_extract"
+              ffmpeg_path="$(find "$ff_extract" -type f -name ffmpeg | head -n 1 || true)"
+              [[ -n "$ffmpeg_path" ]] || { echo "ffmpeg binary not found after extraction"; exit 1; }
+              cp "$ffmpeg_path" "$bin_dir/ffmpeg"
+            else
+              echo "ffmpeg linux archive sha256 mismatch: $ff_archive_hash"
+              echo "fallback to system ffmpeg"
+              cp "$(command -v ffmpeg)" "$bin_dir/ffmpeg"
+            fi
+          else
+            echo "download ffmpeg archive failed, fallback to system ffmpeg"
+            cp "$(command -v ffmpeg)" "$bin_dir/ffmpeg"
+          fi
+
+          chmod +x "$bin_dir/yt-dlp" "$bin_dir/ffmpeg"
+          ls -l "$bin_dir"
+
+      - name: Bundle runtime binaries (macOS arm64)
+        if: matrix.os_name == 'macos'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin_dir="src-tauri/bin/macos-aarch64"
+          mkdir -p "$bin_dir"
+
+          curl -fL "${YTDLP_BASE_URL}/yt-dlp_macos" -o "$bin_dir/yt-dlp"
+          yt_hash="$(shasum -a 256 "$bin_dir/yt-dlp" | awk '{print $1}')"
+          [[ "$yt_hash" == "$YTDLP_SHA256_MACOS_ARM64" ]] || { echo "yt-dlp macos sha256 mismatch: $yt_hash"; exit 1; }
+
+          curl -fL "$FFMPEG_MACOS_ARM64_URL" -o "$bin_dir/ffmpeg"
+          ff_hash="$(shasum -a 256 "$bin_dir/ffmpeg" | awk '{print $1}')"
+          [[ "$ff_hash" == "$FFMPEG_SHA256_MACOS_ARM64" ]] || { echo "ffmpeg macos sha256 mismatch: $ff_hash"; exit 1; }
+
+          chmod +x "$bin_dir/yt-dlp" "$bin_dir/ffmpeg"
+          ls -l "$bin_dir"
+
+      - name: Build app bundle (Windows)
+        if: matrix.os_name == 'windows'
+        env:
+          SKIP_VERSION_BUMP: "1"
+        run: pnpm exec tauri build --target ${{ matrix.target }} --no-bundle
+
+      - name: Build app bundle (Linux)
+        if: matrix.os_name == 'linux'
+        env:
+          SKIP_VERSION_BUMP: "1"
+        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles deb
+
+      - name: Build app bundle (macOS)
+        if: matrix.os_name == 'macos'
+        env:
+          SKIP_VERSION_BUMP: "1"
+        run: pnpm exec tauri build --target ${{ matrix.target }} --bundles dmg
+
+      - name: Prepare portable zip (Windows)
+        if: matrix.os_name == 'windows'
+        id: pack_windows
+        shell: pwsh
+        run: |
+          $version = "${{ github.ref_name }}".TrimStart('v')
+          $releaseRootTarget = "src-tauri/target/${{ matrix.target }}/release"
+          $releaseRootDefault = "src-tauri/target/release"
+          $releaseRoot = if (Test-Path $releaseRootTarget) { $releaseRootTarget } else { $releaseRootDefault }
+          $outDir = "dist-release"
+          $portableDir = "$outDir/ytdownloader_windows_${{ matrix.arch_name }}_portable"
+          New-Item -ItemType Directory -Path $outDir -Force | Out-Null
+          if (Test-Path $portableDir) {
+            Remove-Item -Path $portableDir -Recurse -Force
+          }
+          New-Item -ItemType Directory -Path $portableDir -Force | Out-Null
+
+          $exe = Join-Path $releaseRoot "ytdownloader.exe"
+          if (-not (Test-Path $exe)) {
+            Write-Error "Missing Windows executable: $exe"
+            exit 1
+          }
+          Copy-Item $exe "$portableDir/ytdownloader.exe" -Force
+
+          $resourceSrc = "src-tauri/bin/windows-x86_64"
+          if (-not (Test-Path $resourceSrc)) {
+            Write-Error "Missing bundled runtime resources: $resourceSrc"
+            exit 1
+          }
+          $resourceDst = "$portableDir/bin/windows-x86_64"
+          New-Item -ItemType Directory -Path $resourceDst -Force | Out-Null
+          Copy-Item "$resourceSrc/*" $resourceDst -Recurse -Force
+
+          $zipName = "ytdownloader_${version}_windows_${{ matrix.arch_name }}_portable.zip"
+          Compress-Archive -Path "$portableDir/*" -DestinationPath "$outDir/$zipName" -Force
+          "asset_path=$outDir/$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: Prepare release zip (Linux)
+        if: matrix.os_name == 'linux'
+        id: pack_linux
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bundle_root_target="src-tauri/target/${{ matrix.target }}/release/bundle"
+          bundle_root_default="src-tauri/target/release/bundle"
+          if [[ -d "$bundle_root_target" ]]; then
+            bundle_root="$bundle_root_target"
+          else
+            bundle_root="$bundle_root_default"
+          fi
+          out_dir="dist-release"
+          mkdir -p "$out_dir"
+
+          deb="$(find "$bundle_root/deb" -maxdepth 1 -name '*.deb' | head -n 1 || true)"
+          [[ -n "$deb" ]] || { echo "No DEB artifact found under $bundle_root/deb"; exit 1; }
+
+          deb_name="ytdownloader_${version}_linux_${{ matrix.arch_name }}.deb"
+          cp "$deb" "$out_dir/$deb_name"
+
+          tar_name="ytdownloader_${version}_linux_${{ matrix.arch_name }}.tar.gz"
+          (
+            cd "$out_dir"
+            tar -czf "$tar_name" "$deb_name"
+          )
+          echo "asset_path=$out_dir/$tar_name" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare release dmg (macOS)
+        if: matrix.os_name == 'macos'
+        id: pack_macos
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          bundle_root_target="src-tauri/target/${{ matrix.target }}/release/bundle"
+          bundle_root_default="src-tauri/target/release/bundle"
+          if [[ -d "$bundle_root_target" ]]; then
+            bundle_root="$bundle_root_target"
+          else
+            bundle_root="$bundle_root_default"
+          fi
+          out_dir="dist-release"
+          mkdir -p "$out_dir"
+
+          dmg="$(find "$bundle_root/dmg" -maxdepth 1 -name '*.dmg' | head -n 1 || true)"
+          [[ -n "$dmg" ]] || { echo "No DMG found under $bundle_root/dmg"; exit 1; }
+
+          dmg_name="ytdownloader_${version}_macos_${{ matrix.arch_name }}.dmg"
+          cp "$dmg" "$out_dir/$dmg_name"
+          echo "asset_path=$out_dir/$dmg_name" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release asset
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ytdownloader ${{ github.ref_name }}
+          body: Automated release for ${{ github.ref_name }}
+          files: ${{ steps.pack_windows.outputs.asset_path || steps.pack_linux.outputs.asset_path || steps.pack_macos.outputs.asset_path }}
+          fail_on_unmatched_files: true
